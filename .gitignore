@@ -1,0 +1,21 @@
+node_modules/
+.next/
+out/
+dist/
+*.log
+
+# .env holds only DATABASE_URL (a local file path) and is tracked on purpose so
+# `prisma db push` works on a fresh clone. Every secret goes in .env.local.
+.env.local
+.env*.local
+
+prisma/dev.db
+prisma/dev.db-journal
+prisma/*.db
+prisma/*.db-journal
+/uploads/
+__pycache__/
+.venv/
+stt-sidecar/models/
+next-env.d.ts
+.DS_Store

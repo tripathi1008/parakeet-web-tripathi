@@ -1,0 +1,11 @@
+# Local speech-to-text sidecar.
+#
+# CPU-only by default: faster-whisper's int8 base.en model runs comfortably on a
+# laptop core while a call is going on. For GPU, install a CUDA build of
+# ctranslate2 and set STT_DEVICE=cuda STT_COMPUTE_TYPE=float16.
+
+fastapi>=0.115,<1.0
+uvicorn>=0.32,<1.0
+websockets>=13.0
+numpy>=1.26,<3.0
+faster-whisper>=1.1.0

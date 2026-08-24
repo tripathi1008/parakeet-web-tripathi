@@ -1,0 +1,74 @@
+version: '3.8'
+
+services:
+  # Main application
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: parakeetai-app
+    ports:
+      - "3000:3000"
+    environment:
+      - NODE_ENV=production
+      - DATABASE_URL=file:/app/data/dev.db
+      - NVIDIA_API_KEY=${NVIDIA_API_KEY}
+      - AUTH_SECRET=${AUTH_SECRET}
+      - NVIDIA_BASE_URL=${NVIDIA_BASE_URL:-https://integrate.api.nvidia.com/v1}
+      - NVIDIA_MODEL_FAST=${NVIDIA_MODEL_FAST:-nvidia/nemotron-3.5-lightning-30b-a3b}
+      - NVIDIA_MODEL_DEEP=${NVIDIA_MODEL_DEEP:-nvidia/nemotron-3-ultra-550b-a55b}
+      - NVIDIA_MODEL_EMBED=${NVIDIA_MODEL_EMBED:-nvidia/nemotron-3-embed-1b}
+      - STT_SIDECAR_URL=ws://sidecar:8756/ws
+    volumes:
+      - parakeetai-data:/app/data
+      - parakeetai-logs:/app/logs
+    depends_on:
+      - sidecar
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://localhost:3000/api/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 60s
+
+  # Transcription sidecar
+  sidecar:
+    build:
+      context: .
+      dockerfile: Dockerfile.sidecar
+    container_name: parakeetai-sidecar
+    ports:
+      - "8756:8756"
+    environment:
+      - STT_MODEL=small.en
+      - STT_DEVICE=cpu
+      - STT_COMPUTE_TYPE=int8
+      - STT_HOST=0.0.0.0
+      - STT_PORT=8756
+      - STT_CPU_THREADS=4
+    volumes:
+      - parakeetai-models:/app/models
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://localhost:8756/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 120s
+    deploy:
+      resources:
+        limits:
+          cpus: '4'
+          memory: 4G
+        reservations:
+          cpus: '2'
+          memory: 2G
+
+volumes:
+  parakeetai-data:
+    driver: local
+  parakeetai-logs:
+    driver: local
+  parakeetai-models:
+    driver: local

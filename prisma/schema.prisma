@@ -1,0 +1,249 @@
+// ParakeetAI clone — data model.
+//
+// SQLite via Prisma. The schema is deliberately close to what the dashboard
+// renders: a CallSession row is one line in the sessions table, and everything
+// the live screen produces (transcript turns, detected questions, answers)
+// hangs off it so a finished call can be replayed from the database alone.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+model User {
+  id           String   @id @default(cuid())
+  email        String   @unique
+  name         String?
+  passwordHash String
+  image        String?
+
+  // Billing. `credits` is the balance in the same unit the marketing site uses:
+  // 0.5 credit buys 30 minutes of call time.
+  credits      Float    @default(1.0)
+  plan         String   @default("free") // free | weekly | monthly | yearly
+  planExpiresAt DateTime?
+
+  // Preferences mirrored from the in-call controls so a returning user keeps
+  // their setup without touching settings again.
+  theme          String  @default("dark")
+  language       String  @default("en-US")
+  autoAnswer     Boolean @default(true)
+  answerModel    String  @default("fast") // fast | deep
+  answerStyle    String  @default("balanced") // concise | balanced | detailed
+  sttProvider    String  @default("auto") // auto | sidecar | browser | mock
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  sessions      CallSession[]
+  documents     Document[]
+  ledger        CreditEntry[]
+  answerTemplates AnswerTemplate[]
+  answerFeedback  AnswerFeedback[]
+
+  @@index([email])
+}
+
+model CallSession {
+  id     String @id @default(cuid())
+  userId String
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  title String
+
+  // "interview" | "regular" | "mock" — the Mode column in the sessions table.
+  mode  String @default("interview")
+
+  // "ready" | "live" | "ended" — drives the State pill and which actions show.
+  state String @default("ready")
+
+  // Free-form context the user pastes at creation: company, role, JD, notes.
+  // Sent with every answer request, ahead of retrieved chunks.
+  instructions String @default("")
+  role         String @default("")
+  company      String @default("")
+
+  language     String  @default("en-US")
+  autoAnswer   Boolean @default(true)
+  answerModel  String  @default("fast")
+  answerStyle  String  @default("balanced") // concise | balanced | detailed
+
+  // Which resume/CV this session should answer from, if any.
+  resumeId String?
+
+  startedAt   DateTime?
+  endedAt     DateTime?
+  durationSec Int      @default(0)
+  creditsUsed Float    @default(0)
+
+  saveTranscript Boolean @default(true)
+
+  // Post-call AI Notes, stored as JSON: summary, key points, questions asked,
+  // next steps. Null until the user generates them.
+  notes String?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  turns     TranscriptTurn[]
+  questions DetectedQuestion[]
+  messages  ChatMessage[]
+
+  @@index([userId, createdAt])
+  @@index([userId, state])
+}
+
+// One utterance. `speaker` separates the two audio sources the browser can
+// give us: "them" is tab/system audio (the interviewer), "me" is the mic.
+model TranscriptTurn {
+  id        String      @id @default(cuid())
+  sessionId String
+  session   CallSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+
+  speaker   String  @default("them") // them | me
+  text      String
+  isFinal   Boolean @default(true)
+  offsetMs  Int     @default(0)
+  confidence Float  @default(0)
+  provider  String  @default("")
+
+  createdAt DateTime @default(now())
+
+  @@index([sessionId, offsetMs])
+}
+
+model DetectedQuestion {
+  id        String      @id @default(cuid())
+  sessionId String
+  session   CallSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+
+  text       String
+  kind       String @default("general") // behavioral | technical | coding | system_design | followup | general
+  confidence Float  @default(0)
+  offsetMs   Int    @default(0)
+
+  // Answer streamed back from Nemotron. Filled progressively; `answeredAt`
+  // is set once the stream closes cleanly.
+  answer     String?
+  answerModel String?
+  latencyMs  Int?
+  answeredAt DateTime?
+
+  // "auto" when the detector fired, "manual" when the user hit Answer,
+  // "screenshot" when it came from a captured coding problem.
+  trigger String @default("auto")
+
+  createdAt DateTime @default(now())
+
+  @@index([sessionId, offsetMs])
+}
+
+// The "Ask AI" tab: free-form chat against a session's transcript + context.
+model ChatMessage {
+  id        String      @id @default(cuid())
+  sessionId String
+  session   CallSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+
+  role    String // user | assistant
+  content String
+
+  createdAt DateTime @default(now())
+
+  @@index([sessionId, createdAt])
+}
+
+// CVs & Resumes and Documents are the same table with a `kind` discriminator —
+// they differ only in how many chunks get retrieved per question.
+model Document {
+  id     String @id @default(cuid())
+  userId String
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  kind     String @default("document") // resume | document
+  name     String
+  mimeType String
+  sizeBytes Int
+  text     String  @default("")
+
+  // "pending" | "ready" | "failed" — parsing + embedding happen on upload.
+  // `error` carries the reason a failed document failed, so the CVs table can
+  // say "needs OCR" rather than just showing a red pill.
+  status String @default("pending")
+  error  String?
+
+  isDefault Boolean @default(false)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  chunks DocumentChunk[]
+
+  @@index([userId, kind])
+}
+
+// Embeddings live in SQLite as a JSON float array. At the scale of one user's
+// resume plus a handful of documents (hundreds of chunks, not millions), an
+// in-process cosine scan is faster than a round trip to a vector database and
+// removes a whole service from the setup.
+model DocumentChunk {
+  id         String   @id @default(cuid())
+  documentId String
+  document   Document @relation(fields: [documentId], references: [id], onDelete: Cascade)
+
+  ordinal   Int
+  text      String
+  embedding String @default("[]")
+
+  @@index([documentId, ordinal])
+}
+
+model CreditEntry {
+  id     String @id @default(cuid())
+  userId String
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  // Negative for usage, positive for top-ups and the signup grant.
+  amount Float
+  reason String // signup_grant | call_usage | topup | plan_grant | refund
+  sessionId String?
+  note   String @default("")
+
+  createdAt DateTime @default(now())
+
+  @@index([userId, createdAt])
+}
+
+model AnswerTemplate {
+  id        String   @id @default(cuid())
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  name      String
+  content   String
+  category  String   @default("general")
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([userId, category])
+}
+
+model AnswerFeedback {
+  id           String   @id @default(cuid())
+  userId       String
+  user         User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  sessionId    String
+  answerId     String
+  rating       String   // helpful | partially | not_helpful | incorrect
+  comment      String?
+  questionText String
+  answerText   String
+  questionKind String
+  modelUsed    String
+  createdAt    DateTime @default(now())
+
+  @@index([userId, createdAt])
+  @@index([sessionId, answerId])
+}
